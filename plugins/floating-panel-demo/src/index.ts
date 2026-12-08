@@ -8,6 +8,7 @@ const state = {
   zoom: 100,
   low: 20,
   high: 70,
+  accent: "blurple",
   rows: ["left"] as Phoenix.PageSectionLayout["align"][],
   applied: "nothing yet",
   live: true,
@@ -15,9 +16,15 @@ const state = {
 };
 
 let panel: Phoenix.FloatingPanelHandle | null = null;
+let page: Phoenix.PageHandle | null = null;
 
 const sections = (): Phoenix.PageSection[] => {
   const out: Phoenix.PageSection[] = [
+    {
+      type: "text",
+      title: "Sections",
+      text: "Drag a thumb, press a button, add rows until the body scrolls.",
+    },
     {
       type: "notice",
       title: "Every section kind",
@@ -39,7 +46,19 @@ const sections = (): Phoenix.PageSection[] => {
         redraw();
       },
     },
-
+    {
+      type: "slider",
+      title: "Zoom",
+      readout: `${state.zoom}%`,
+      value: state.zoom,
+      min: 50,
+      max: 200,
+      step: 25,
+      onSlide: (value) => {
+        state.zoom = Math.round(value);
+        redraw();
+      },
+    },
     // Two thumbs on one track. The low end never passes the high one.
     {
       type: "range",
@@ -56,12 +75,31 @@ const sections = (): Phoenix.PageSection[] => {
         redraw();
       },
     },
+    // Discord's own dropdown, the component a Sunbird setting of
+    // `type: "select"` already drew, now reachable from a section. An option
+    // is a value with a label of its own, or a bare string that is both.
+    {
+      type: "select",
+      title: "Accent",
+      description: "Picks by value, and shows the label of the one picked.",
+      value: state.accent,
+      options: [
+        { value: "blurple", label: "Blurple" },
+        { value: "green", label: "Green" },
+        "custom",
+      ],
+      onChange: (value) => {
+        state.accent = value;
+        redraw();
+      },
+    },
     {
       type: "buttons",
       title: "Buttons",
       buttons: [
         { label: "Apply", primary: true, onPress: apply },
         { label: "Reset", danger: true, onPress: reset },
+        { label: "As a page", onPress: openAsPage },
       ],
     },
     // An icon with no label is the whole button; with one it draws ahead of
@@ -86,22 +124,6 @@ const sections = (): Phoenix.PageSection[] => {
           icon: "res://ic_mana_puzzle_piece_plus",
           primary: true,
           onPress: () => pressed("accented icon"),
-        },
-      ],
-    },
-    // Either of the two sizes the host reads from Discord's own buttons.
-    // A button that asks for none is drawn small.
-    {
-      type: "buttons",
-      title: "Button sizes",
-      buttons: [
-        { label: "Small", onPress: () => pressed("small button") },
-        { label: "Medium", size: "medium", onPress: () => pressed("medium button") },
-        {
-          label: "Medium accent",
-          size: "medium",
-          primary: true,
-          onPress: () => pressed("medium accent button"),
         },
       ],
     },
@@ -130,7 +152,7 @@ const sections = (): Phoenix.PageSection[] => {
     {
       type: "switch",
       title: "Live updates",
-      description: "",
+      description: "Only flips its own value, to show a switch following the plugin's state.",
       value: state.live,
       onToggle: (on) => {
         state.live = on;
@@ -160,11 +182,28 @@ const sections = (): Phoenix.PageSection[] => {
   return out;
 };
 
-/// Replaces the sections, and forgets the panel once it is closed.
+/// Replaces the sections, and forgets the panel once it is closed. The
+/// header is its own call, so it is refreshed here too: everything that
+/// changes the rows feeds the count beside the close control.
 function redraw() {
   if (!panel) return;
   if (!panel.update({ sections: sections(), ...chrome() })) panel = null;
+  panel?.setHeader(header());
 }
+
+/// What the header draws beside the collapse and close controls: the row
+/// count as a badge, and a button that adds one, the way an old client drew
+/// a channel's unread count there. `setHeader` alone is enough to change the
+/// number, so a count fed by something outside the panel (people joining a
+/// call, say) costs nothing but this array.
+const header = (): Phoenix.PanelHeaderItem[] => [
+  { type: "badge", text: `${state.rows.length}`, color: 0x5865f2 },
+  {
+    type: "button",
+    label: "+",
+    onPress: () => addRow("left"),
+  },
+];
 
 /// The chrome every redraw carries, so flipping a switch changes the open
 /// panel instead of needing it reopened.
@@ -182,7 +221,8 @@ const chrome = (): Phoenix.FloatingPanelChrome => ({
 });
 
 function apply() {
-  state.applied = `volume ${state.volume}, zoom ${state.zoom}, window ${state.low}-${state.high}`;
+  state.applied =
+    `volume ${state.volume}, zoom ${state.zoom}, window ${state.low}-${state.high}, ${state.accent}`;
   redraw();
 }
 
@@ -201,6 +241,7 @@ function reset() {
   state.zoom = 100;
   state.low = 20;
   state.high = 70;
+  state.accent = "blurple";
   state.rows = ["left"];
   state.applied = "nothing yet";
   redraw();
@@ -216,6 +257,7 @@ function open() {
     minimized: phoenix.storage.get<boolean>("minimized") ?? false,
     ...chrome(),
     sections: sections(),
+    header: header(),
     onClose: () => {
       panel = null;
     },
@@ -223,6 +265,19 @@ function open() {
     // the next open starts where the last one left off.
     onMove: (x, y) => phoenix.storage.set("at", { x, y }),
     onMinimize: (minimized) => phoenix.storage.set("minimized", minimized),
+  });
+}
+
+/// The same array `showFloatingPanel` is given, handed to `openPage` instead,
+/// to see that one section vocabulary draws on both surfaces. A page takes no
+/// update (`PageHandle` is close-only), so `onSlide` cannot push a new value
+/// back into it: a thumb follows the pointer and then returns to the value
+/// the page was opened with once the host's own hold on it runs out.
+function openAsPage() {
+  page?.close();
+  page = phoenix.ui.openPage({
+    title: "The panel's sections, as a page",
+    sections: sections(),
   });
 }
 
@@ -266,8 +321,8 @@ const settings = phoenix.settings.define({
   },
   fitHeight: {
     type: "switch",
-    title: "Grow with the rows",
-    description: "Cap the body on the window's bottom only, instead of 420 px.",
+    title: "Never scroll",
+    description: "Drop the body's height cap, so it grows with every row added.",
     default: false,
     onChange: redraw,
   },
@@ -276,6 +331,12 @@ const settings = phoenix.settings.define({
     title: "Floating panel",
     description: "Opens or closes the demo panel.",
     onPress: toggle,
+  },
+  asPage: {
+    type: "button",
+    title: "Same sections as a page",
+    description: "Draws the panel's own sections, sliders and all, through `openPage`.",
+    onPress: openAsPage,
   },
 });
 
@@ -289,4 +350,6 @@ phoenix.onUnload(() => {
   button();
   panel?.close();
   panel = null;
+  page?.close();
+  page = null;
 });

@@ -17,8 +17,14 @@
     note: ""
   };
   var panel = null;
+  var page = null;
   var sections = () => {
     const out = [
+      {
+        type: "text",
+        title: "Sections",
+        text: "Drag a thumb, press a button, add rows until the body scrolls."
+      },
       {
         type: "notice",
         title: "Every section kind",
@@ -37,6 +43,19 @@
         step: 1,
         onSlide: (value) => {
           state.volume = Math.round(value);
+          redraw();
+        }
+      },
+      {
+        type: "slider",
+        title: "Zoom",
+        readout: `${state.zoom}%`,
+        value: state.zoom,
+        min: 50,
+        max: 200,
+        step: 25,
+        onSlide: (value) => {
+          state.zoom = Math.round(value);
           redraw();
         }
       },
@@ -61,7 +80,8 @@
         title: "Buttons",
         buttons: [
           { label: "Apply", primary: true, onPress: apply },
-          { label: "Reset", danger: true, onPress: reset }
+          { label: "Reset", danger: true, onPress: reset },
+          { label: "As a page", onPress: openAsPage }
         ]
       },
       // An icon with no label is the whole button; with one it draws ahead of
@@ -86,22 +106,6 @@
             icon: "res://ic_mana_puzzle_piece_plus",
             primary: true,
             onPress: () => pressed("accented icon")
-          }
-        ]
-      },
-      // Either of the two sizes the host reads from Discord's own buttons.
-      // A button that asks for none is drawn small.
-      {
-        type: "buttons",
-        title: "Button sizes",
-        buttons: [
-          { label: "Small", onPress: () => pressed("small button") },
-          { label: "Medium", size: "medium", onPress: () => pressed("medium button") },
-          {
-            label: "Medium accent",
-            size: "medium",
-            primary: true,
-            onPress: () => pressed("medium accent button")
           }
         ]
       },
@@ -130,7 +134,7 @@
       {
         type: "switch",
         title: "Live updates",
-        description: "",
+        description: "Only flips its own value, to show a switch following the plugin's state.",
         value: state.live,
         onToggle: (on) => {
           state.live = on;
@@ -215,6 +219,13 @@
       onMinimize: (minimized) => phoenix.storage.set("minimized", minimized)
     });
   }
+  function openAsPage() {
+    page?.close();
+    page = phoenix.ui.openPage({
+      title: "The panel's sections, as a page",
+      sections: sections()
+    });
+  }
   function toggle() {
     if (panel) {
       panel.close();
@@ -254,8 +265,8 @@
     },
     fitHeight: {
       type: "switch",
-      title: "Grow with the rows",
-      description: "Cap the body on the window's bottom only, instead of 420 px.",
+      title: "Never scroll",
+      description: "Drop the body's height cap, so it grows with every row added.",
       default: false,
       onChange: redraw
     },
@@ -264,6 +275,12 @@
       title: "Floating panel",
       description: "Opens or closes the demo panel.",
       onPress: toggle
+    },
+    asPage: {
+      type: "button",
+      title: "Same sections as a page",
+      description: "Draws the panel's own sections, sliders and all, through `openPage`.",
+      onPress: openAsPage
     }
   });
   var button = phoenix.ui.addComposerButton({
@@ -275,5 +292,7 @@
     button();
     panel?.close();
     panel = null;
+    page?.close();
+    page = null;
   });
 })();

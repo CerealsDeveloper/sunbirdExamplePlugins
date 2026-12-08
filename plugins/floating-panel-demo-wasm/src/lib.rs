@@ -1,10 +1,13 @@
 //! The wasm half of `floating-panel-demo`: one floating panel built from
 //! nodes instead of page sections.
 //!
-//! A wasm panel draws a node tree, and the node vocabulary has no track, so
-//! the two values a slider would hold are stepped by buttons here and the
-//! bar beside them is text. A panel also reports only `dismissed` to a wasm
-//! plugin, so where it was dragged to is not remembered the way the
+//! The tracks, the dropdown, the segmented control, the bar, the radio group
+//! and the checkbox are Discord's own components, which the node vocabulary
+//! gained with `ui.open-dialog`, so a panel draws them without a section kind
+//! of its own. A build whose locators miss one leaves that row out. Two
+//! thumbs on one track is still the one thing no node kind has, so the window
+//! below is stepped by buttons. A panel also reports only `dismissed` to a
+//! wasm plugin, so where it was dragged to is not remembered the way the
 //! TypeScript demo remembers it.
 
 use std::cell::RefCell;
@@ -22,8 +25,10 @@ use sunbird::plugin::{
    types::Icon,
    ui::{
       Align,
+      Badge,
       Button,
       ButtonStyle,
+      Checkbox,
       Component,
       FloatingPanel,
       Input,
@@ -32,7 +37,12 @@ use sunbird::plugin::{
       Node,
       PanelHeight,
       PanelWidth,
+      Progress,
       Scroll,
+      Select,
+      SelectEntry,
+      Slider,
+      SliderMark,
       Space,
       Stack,
       Text,
@@ -53,10 +63,16 @@ enum Hook {
    Open,
    /// The panel's root, which hears `dismissed` when its cross is pressed.
    Panel,
-   VolumeDown,
-   VolumeUp,
-   ZoomDown,
-   ZoomUp,
+   /// Discord's own slider, which reports where it was dragged to.
+   Volume,
+   Zoom,
+   /// The button in the panel's own header, beside collapse and close.
+   HeaderAdd,
+   /// Discord's dropdown, segmented control, radio group and checkbox.
+   Accent,
+   Span,
+   Alerts,
+   Tagged,
    LowDown,
    LowUp,
    HighDown,
@@ -182,16 +198,27 @@ fn toggle_panel() {
    }
 }
 
-const VOLUME_STEP: i32 = 5;
-const ZOOM_STEP: i32 = 25;
 const WINDOW_STEP: i32 = 5;
-const BAR: usize = 16;
+
+/// What the dropdown, the segmented control and the radio group offer, each
+/// as a value and the label shown for it.
+const ACCENTS: [(&str, &str); 3] = [("blurple", "Blurple"), ("green", "Green"), ("red", "Red")];
+const SPANS: [(&str, &str); 3] = [("day", "Day"), ("week", "Week"), ("month", "Month")];
+const ALERTS: [(&str, &str); 3] = [
+   ("all", "All messages"),
+   ("mentions", "Only @mentions"),
+   ("none", "Nothing"),
+];
 
 struct State {
-   volume:    i32,
-   zoom:      i32,
+   volume:    f32,
+   zoom:      f32,
    low:       i32,
    high:      i32,
+   accent:    String,
+   span:      String,
+   alerts:    String,
+   tagged:    bool,
    rows:      u32,
    highlight: bool,
    applied:   String,
@@ -201,10 +228,14 @@ struct State {
 impl Default for State {
    fn default() -> Self {
       Self {
-         volume:    40,
-         zoom:      100,
+         volume:    40.0,
+         zoom:      100.0,
          low:       20,
          high:      70,
+         accent:    ACCENTS[0].0.to_owned(),
+         span:      SPANS[1].0.to_owned(),
+         alerts:    ALERTS[1].0.to_owned(),
+         tagged:    true,
          rows:      1,
          highlight: true,
          applied:   "nothing yet".to_owned(),
@@ -218,11 +249,20 @@ impl Default for State {
 struct Panel {
    mounted:   Mounted,
    highlight: Node,
-   volume:   Node,
-   zoom:     Node,
-   window:   Node,
-   applied:  Node,
-   rows:     Node,
+   volume:    Node,
+   zoom:      Node,
+   window:    Node,
+   applied:   Node,
+   rows:      Node,
+   /// The line naming what the dropdown picked.
+   picked:    Node,
+   /// The bar the segmented control fills, where this build has one.
+   bar:       Option<Node>,
+   /// The checkbox's row and the badge it shows in it.
+   tagged:    (Node, Option<Node>),
+   /// The count in the panel's header, fed a new number from outside the
+   /// header itself: whatever changes the rows updates this.
+   count:     Option<Node>,
 }
 
 thread_local! {
@@ -265,53 +305,99 @@ fn button_node(tag: Hook, label: &str, style: ButtonStyle) -> Result<Node, Strin
    .map_err(ui)
 }
 
-/// A label, the value as a bar of blocks, and a pair of step buttons: what a
-/// `slider` section draws in one row for a TypeScript plugin.
-fn track(
-   title: &str,
-   value: &str,
-   level: f32,
-   down: (Hook, &str),
-   up: (Hook, &str),
-) -> Result<(Node, Node), String> {
-   let column = Node::create(PLAIN, &Component::Column(stack(Space::Xs, Align::Stretch)))
-      .map_err(ui)?;
+/// Discord's own track, which reports where it was dragged to as a decimal.
+fn track(value: f32, min: f32, max: f32, step: f32, marks: &[f32]) -> Slider {
+   Slider {
+      min,
+      max,
+      step,
+      value,
+      marks: marks
+         .iter()
+         .map(|&value| {
+            SliderMark {
+               value,
+               label: Some(format!("{value:.0}%")),
+            }
+         })
+         .collect(),
+   }
+}
+
+/// A titled column holding the track where this build has one, with the
+/// readout under it either way, since Discord's slider shows no value of its
+/// own unless a mark labels one.
+fn track_row(title: &str, track: Option<Node>, readout: &Node) -> Result<Node, String> {
+   let column =
+      Node::create(PLAIN, &Component::Column(stack(Space::Xs, Align::Stretch))).map_err(ui)?;
    column.insert(&text_node(PLAIN, title, TextStyle::Label)?, None);
-   let row = Node::create(PLAIN, &Component::Row(stack(Space::Sm, Align::Center))).map_err(ui)?;
-   let readout = text_node(PLAIN, &format!("{} {value}", bar(level)), TextStyle::Code)?;
-   row.insert(&readout, None);
-   row.insert(&button_node(down.0, down.1, ButtonStyle::Secondary)?, None);
-   row.insert(&button_node(up.0, up.1, ButtonStyle::Secondary)?, None);
-   column.insert(&row, None);
-   Ok((column, readout))
+   if let Some(track) = &track {
+      column.insert(track, None);
+   }
+   column.insert(readout, None);
+   Ok(column)
 }
 
-fn bar(level: f32) -> String {
-   let filled = (level.clamp(0.0, 1.0) * BAR as f32).round() as usize;
-   format!(
-      "{}{}",
-      "\u{2588}".repeat(filled),
-      "\u{2591}".repeat(BAR - filled)
-   )
+/// A titled column holding `control`, for a component that carries no label.
+fn titled(title: &str, control: &Node) -> Result<Node, String> {
+   let column =
+      Node::create(PLAIN, &Component::Column(stack(Space::Xs, Align::Stretch))).map_err(ui)?;
+   column.insert(&text_node(PLAIN, title, TextStyle::Label)?, None);
+   column.insert(control, None);
+   Ok(column)
 }
 
-fn fraction(value: i32, min: i32, max: i32) -> f32 {
-   (value - min) as f32 / (max - min) as f32
+/// `entries` as a pick list, with `selected` chosen: one shape for the
+/// dropdown, the segmented control and the radio group.
+fn pick(entries: &[(&str, &str)], selected: &str) -> Select {
+   Select {
+      entries:  entries
+         .iter()
+         .map(|&(value, label)| {
+            SelectEntry {
+               value: value.to_owned(),
+               label: label.to_owned(),
+            }
+         })
+         .collect(),
+      selected: Some(selected.to_owned()),
+   }
+}
+
+/// The label `entries` shows for `value`, or the value where it lists none.
+fn label_of(entries: &[(&str, &str)], value: &str) -> String {
+   entries
+      .iter()
+      .find(|entry| entry.0 == value)
+      .map_or(value, |entry| entry.1)
+      .to_owned()
+}
+
+/// How much of a month `span` covers, which the bar reads out.
+fn filled(span: &str) -> Progress {
+   Progress {
+      value: match span {
+         "day" => 1.0 / 3.0,
+         "week" => 2.0 / 3.0,
+         _ => 1.0,
+      },
+      label: format!("{} covered", label_of(&SPANS, span)),
+   }
 }
 
 fn volume_text(state: &State) -> String {
-   format!(
-      "{} {}%",
-      bar(fraction(state.volume, 0, 100)),
-      state.volume
-   )
+   format!("{:.0}%", state.volume)
 }
 
 fn zoom_text(state: &State) -> String {
+   format!("{:.0}%", state.zoom)
+}
+
+fn picked_text(state: &State) -> String {
    format!(
-      "{} {}%",
-      bar(fraction(state.zoom, 50, 200)),
-      state.zoom
+      "{} accent, {} alerts",
+      label_of(&ACCENTS, &state.accent),
+      label_of(&ALERTS, &state.alerts)
    )
 }
 
@@ -338,46 +424,77 @@ fn open() -> Result<(), String> {
    root.insert(
       &text_node(
          PLAIN,
-         "Nodes, not sections: the steps stand in for a slider.",
+         "Nodes, not sections: Discord's own controls, in a panel.",
          TextStyle::Muted,
       )?,
       None,
    );
-   let (volume_row, volume) = track(
-      "Volume",
-      &format!("{}%", state.volume),
-      fraction(state.volume, 0, 100),
-      (Hook::VolumeDown, "-5"),
-      (Hook::VolumeUp, "+5"),
-   )?;
-   root.insert(&volume_row, None);
-   let (zoom_row, zoom) = track(
-      "Zoom",
-      &format!("{}%", state.zoom),
-      fraction(state.zoom, 50, 200),
-      (Hook::ZoomDown, "-25"),
-      (Hook::ZoomUp, "+25"),
-   )?;
-   root.insert(&zoom_row, None);
+   let volume = text_node(PLAIN, &volume_text(&state), TextStyle::Code)?;
+   let track_at = Node::create_slider(
+      Hook::Volume.into(),
+      &track(state.volume, 0.0, 100.0, 5.0, &[]),
+   )
+   .ok();
+   root.insert(&track_row("Volume", track_at, &volume)?, None);
+   let zoom = text_node(PLAIN, &zoom_text(&state), TextStyle::Code)?;
+   // Marked, the way Discord marks its own text size slider.
+   let marked = Node::create_slider(
+      Hook::Zoom.into(),
+      &track(state.zoom, 50.0, 200.0, 25.0, &[50.0, 100.0, 150.0, 200.0]),
+   )
+   .ok();
+   root.insert(&track_row("Zoom", marked, &zoom)?, None);
+   // Two thumbs on one track is the one thing no node kind draws, so the
+   // window's ends are stepped by buttons.
    root.insert(&text_node(PLAIN, "Window", TextStyle::Label)?, None);
    let window = text_node(PLAIN, &window_text(&state), TextStyle::Code)?;
    let window_row =
       Node::create(PLAIN, &Component::Row(stack(Space::Sm, Align::Center))).map_err(ui)?;
    window_row.insert(&window, None);
+   window_row.insert(&button_node(Hook::LowDown, "low -", ButtonStyle::Ghost)?, None);
+   window_row.insert(&button_node(Hook::LowUp, "low +", ButtonStyle::Ghost)?, None);
    window_row.insert(
-      &button_node(Hook::LowDown, "low -", ButtonStyle::Secondary)?,
+      &button_node(Hook::HighDown, "high -", ButtonStyle::Ghost)?,
       None,
    );
-   window_row.insert(&button_node(Hook::LowUp, "low +", ButtonStyle::Secondary)?, None);
-   window_row.insert(
-      &button_node(Hook::HighDown, "high -", ButtonStyle::Secondary)?,
-      None,
-   );
-   window_row.insert(
-      &button_node(Hook::HighUp, "high +", ButtonStyle::Secondary)?,
-      None,
-   );
+   window_row.insert(&button_node(Hook::HighUp, "high +", ButtonStyle::Ghost)?, None);
    root.insert(&window_row, None);
+   // Discord's own dropdown, segmented control, bar, radio group, checkbox
+   // and badge. Each is left out of the panel where this build has none.
+   if let Ok(accent) = Node::create_select(Hook::Accent.into(), &pick(&ACCENTS, &state.accent)) {
+      root.insert(&titled("Accent", &accent)?, None);
+   }
+   if let Ok(span) = Node::create_segmented(Hook::Span.into(), &pick(&SPANS, &state.span)) {
+      root.insert(&titled("Span", &span)?, None);
+   }
+   let bar = Node::create_progress(Hook::Panel.into(), &filled(&state.span)).ok();
+   if let Some(bar) = &bar {
+      root.insert(bar, None);
+   }
+   if let Ok(alerts) = Node::create_radio(Hook::Alerts.into(), &pick(&ALERTS, &state.alerts)) {
+      root.insert(&titled("Alerts", &alerts)?, None);
+   }
+   let tagged_row =
+      Node::create(PLAIN, &Component::Row(stack(Space::Sm, Align::Center))).map_err(ui)?;
+   if let Ok(check) = Node::create_checkbox(Hook::Tagged.into(), &Checkbox {
+      label:   "Tag it as new".to_owned(),
+      checked: state.tagged,
+   }) {
+      tagged_row.insert(&check, None);
+   }
+   let badge = Node::create_badge(Hook::Panel.into(), &Badge {
+      text:  "NEW".to_owned(),
+      color: None,
+   })
+   .ok();
+   if let Some(badge) = &badge
+      && state.tagged
+   {
+      tagged_row.insert(badge, None);
+   }
+   root.insert(&tagged_row, None);
+   let picked = text_node(PLAIN, &picked_text(&state), TextStyle::Muted)?;
+   root.insert(&picked, None);
    let buttons =
       Node::create(PLAIN, &Component::Row(stack(Space::Sm, Align::Center))).map_err(ui)?;
    buttons.insert(&button_node(Hook::Apply, "Apply", ButtonStyle::Primary)?, None);
@@ -404,8 +521,7 @@ fn open() -> Result<(), String> {
       .map_err(ui)?,
       None,
    );
-   // The five text styles, then the button styles the desktop host draws:
-   // ghost and pill reach Mana's secondary button, so they are not here.
+   // The five text styles and the six button styles, beside an icon.
    let styles = Node::create(PLAIN, &Component::Row(stack(Space::Sm, Align::Center))).map_err(ui)?;
    for (value, style) in [
       ("heading", TextStyle::Heading),
@@ -422,6 +538,8 @@ fn open() -> Result<(), String> {
    for (label, style) in [
       ("primary", ButtonStyle::Primary),
       ("secondary", ButtonStyle::Secondary),
+      ("ghost", ButtonStyle::Ghost),
+      ("pill", ButtonStyle::Pill),
       ("danger", ButtonStyle::Danger),
    ] {
       variants.insert(&button_node(Hook::Apply, label, style)?, None);
@@ -465,12 +583,26 @@ fn open() -> Result<(), String> {
    }))
    .map_err(ui)?;
    root.insert(&rows, None);
+   // The header's own tree, which the panel draws before its collapse and
+   // close controls. It is not part of `root`, and its nodes are updated
+   // like any others, so the count below changes without the panel being
+   // handed anything again.
+   let head = Node::create(PLAIN, &Component::Row(stack(Space::Xs, Align::Center))).map_err(ui)?;
+   let count = Node::create_badge(Hook::Panel.into(), &row_count(state.rows)).ok();
+   if let Some(count) = &count {
+      head.insert(count, None);
+   }
+   head.insert(
+      &button_node(Hook::HeaderAdd, "+", ButtonStyle::Secondary)?,
+      None,
+   );
    let mounted = open_floating_panel(
       &FloatingPanel {
          at: Some((900.0, 120.0)),
          ..look()
       },
       &root,
+      Some(&head),
    )
    .map_err(ui)?;
    PANEL.set(Some(Panel {
@@ -481,13 +613,19 @@ fn open() -> Result<(), String> {
       window,
       applied,
       rows,
+      picked,
+      bar,
+      tagged: (tagged_row, badge),
+      count,
    }));
    refill_rows();
    Ok(())
 }
 
 /// Keeps the rows under the body at the counted number, which is how the body
-/// is pushed past `max_height` and made to scroll.
+/// is pushed past `max_height` and made to scroll. The header's badge counts
+/// the same rows, so it is fed here: a count in a header is only worth having
+/// if something other than the header can change it.
 fn refill_rows() {
    let count = STATE.with_borrow(|state| state.rows);
    PANEL.with_borrow(|panel| {
@@ -499,7 +637,18 @@ fn refill_rows() {
             panel.rows.insert(&node, None);
          }
       }
+      if let Some(badge) = &panel.count {
+         let _ = badge.update_badge(&row_count(count));
+      }
    });
+}
+
+/// The header's badge, which counts the rows under the body.
+fn row_count(rows: u32) -> Badge {
+   Badge {
+      text:  rows.to_string(),
+      color: None,
+   }
 }
 
 fn highlight_switch(on: bool) -> Component {
@@ -513,6 +662,9 @@ fn snapshot() -> State {
    STATE.with_borrow(|state| State {
       applied: state.applied.clone(),
       note: state.note.clone(),
+      accent: state.accent.clone(),
+      span: state.span.clone(),
+      alerts: state.alerts.clone(),
       ..*state
    })
 }
@@ -526,6 +678,7 @@ fn redraw() {
       set_text(&panel.volume, &volume_text(&state), TextStyle::Code);
       set_text(&panel.zoom, &zoom_text(&state), TextStyle::Code);
       set_text(&panel.window, &window_text(&state), TextStyle::Code);
+      set_text(&panel.picked, &picked_text(&state), TextStyle::Muted);
       let note = if state.note.is_empty() {
          String::new()
       } else {
@@ -546,10 +699,6 @@ Note: {}", state.note)
 
 fn step(hook: Hook) {
    STATE.with_borrow_mut(|state| match hook {
-      Hook::VolumeDown => state.volume = (state.volume - VOLUME_STEP).max(0),
-      Hook::VolumeUp => state.volume = (state.volume + VOLUME_STEP).min(100),
-      Hook::ZoomDown => state.zoom = (state.zoom - ZOOM_STEP).max(50),
-      Hook::ZoomUp => state.zoom = (state.zoom + ZOOM_STEP).min(200),
       // The ends hold each other apart, as a `range` section's thumbs do.
       Hook::LowDown => state.low = (state.low - WINDOW_STEP).max(0),
       Hook::LowUp => state.low = (state.low + WINDOW_STEP).min(state.high),
@@ -605,13 +754,19 @@ impl Plugin for FloatingPanelDemo {
          (Hook::Apply, Event::Press) => {
             STATE.with_borrow_mut(|state| {
                state.applied = format!(
-                  "volume {}, zoom {}, window {}-{}",
-                  state.volume, state.zoom, state.low, state.high
+                  "volume {:.0}, zoom {:.0}, window {}-{}, {} accent",
+                  state.volume,
+                  state.zoom,
+                  state.low,
+                  state.high,
+                  label_of(&ACCENTS, &state.accent)
                );
             });
             redraw();
          },
-         (Hook::AddRow, Event::Press) => {
+         // Both of these count the same rows, and the header's badge hears
+         // about it either way.
+         (Hook::AddRow | Hook::HeaderAdd, Event::Press) => {
             STATE.with_borrow_mut(|state| state.rows += 1);
             refill_rows();
          },
@@ -622,6 +777,52 @@ impl Plugin for FloatingPanelDemo {
                PANEL.set(None);
                let _ = open();
             }
+         },
+         // A track reports where it was dragged to as a decimal, and the
+         // dropdown, the segmented control and the radio group report the
+         // value of the entry picked.
+         (Hook::Volume | Hook::Zoom, Event::Input(value)) => {
+            if let Ok(at) = value.parse::<f32>() {
+               STATE.with_borrow_mut(|state| {
+                  if matches!(tag, Hook::Volume) {
+                     state.volume = at;
+                  } else {
+                     state.zoom = at;
+                  }
+               });
+               redraw();
+            }
+         },
+         (Hook::Accent, Event::Input(value)) => {
+            STATE.with_borrow_mut(|state| state.accent = value);
+            redraw();
+         },
+         (Hook::Alerts, Event::Input(value)) => {
+            STATE.with_borrow_mut(|state| state.alerts = value);
+            redraw();
+         },
+         (Hook::Span, Event::Input(value)) => {
+            STATE.with_borrow_mut(|state| state.span = value);
+            let span = STATE.with_borrow(|state| state.span.clone());
+            PANEL.with_borrow(|panel| {
+               if let Some(bar) = panel.as_ref().and_then(|panel| panel.bar.as_ref()) {
+                  let _ = bar.update_progress(&filled(&span));
+               }
+            });
+         },
+         // The badge is in the row only while the box is ticked, which is
+         // what a node tree does instead of redrawing from a spec.
+         (Hook::Tagged, Event::Toggled(on)) => {
+            STATE.with_borrow_mut(|state| state.tagged = on);
+            PANEL.with_borrow(|panel| {
+               if let Some((row, Some(badge))) = panel.as_ref().map(|panel| &panel.tagged) {
+                  if on {
+                     row.insert(badge, None);
+                  } else {
+                     row.remove(badge);
+                  }
+               }
+            });
          },
          (Hook::Highlight, Event::Toggled(on)) => {
             STATE.with_borrow_mut(|state| state.highlight = on);
