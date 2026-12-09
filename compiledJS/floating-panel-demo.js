@@ -11,6 +11,7 @@
     zoom: 100,
     low: 20,
     high: 70,
+    accent: "blurple",
     rows: ["left"],
     applied: "nothing yet",
     live: true,
@@ -72,6 +73,24 @@
         onSlide: (low, high) => {
           state.low = Math.round(low);
           state.high = Math.round(high);
+          redraw();
+        }
+      },
+      // Discord's own dropdown, the component a Sunbird setting of
+      // `type: "select"` already drew, now reachable from a section. An option
+      // is a value with a label of its own, or a bare string that is both.
+      {
+        type: "select",
+        title: "Accent",
+        description: "Picks by value, and shows the label of the one picked.",
+        value: state.accent,
+        options: [
+          { value: "blurple", label: "Blurple" },
+          { value: "green", label: "Green" },
+          "custom"
+        ],
+        onChange: (value) => {
+          state.accent = value;
           redraw();
         }
       },
@@ -166,7 +185,16 @@
   function redraw() {
     if (!panel) return;
     if (!panel.update({ sections: sections(), ...chrome() })) panel = null;
+    panel?.setHeader(header());
   }
+  var header = () => [
+    { type: "badge", text: `${state.rows.length}`, color: 5793266 },
+    {
+      type: "button",
+      label: "+",
+      onPress: () => addRow("left")
+    }
+  ];
   var chrome = () => ({
     drag: settings.dragAnywhere ? "panel" : "header",
     minimizable: settings.minimizable,
@@ -180,7 +208,7 @@
     maxHeight: settings.fitHeight ? "fit" : 420
   });
   function apply() {
-    state.applied = `volume ${state.volume}, zoom ${state.zoom}, window ${state.low}-${state.high}`;
+    state.applied = `volume ${state.volume}, zoom ${state.zoom}, window ${state.low}-${state.high}, ${state.accent}`;
     redraw();
   }
   function pressed(what) {
@@ -196,6 +224,7 @@
     state.zoom = 100;
     state.low = 20;
     state.high = 70;
+    state.accent = "blurple";
     state.rows = ["left"];
     state.applied = "nothing yet";
     redraw();
@@ -210,6 +239,7 @@
       minimized: phoenix.storage.get("minimized") ?? false,
       ...chrome(),
       sections: sections(),
+      header: header(),
       onClose: () => {
         panel = null;
       },
